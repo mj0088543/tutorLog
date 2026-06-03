@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: tutorlog-frontend
+    runtime: static
+    buildCommand: ""
+    staticPublishPath: .
