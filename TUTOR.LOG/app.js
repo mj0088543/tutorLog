@@ -90,11 +90,22 @@ async function handlePlanChange(plan) {
   const now = new Date();
   const amount = PLAN_PRICES[plan] || 0;
   const paidPlan = amount > 0;
+  if (paidPlan) {
+    const paymentDetails = await processFakePayment(plan, amount);
+    if (!paymentDetails) {
+      showNotification('Plan change cancelled.');
+      return;
+    }
+  } else {
+    const confirmSwitch = confirm('Switch to Free plan? Your recurring paid billing will stop.');
+    if (!confirmSwitch) return;
+  }
   const nextDate = paidPlan ? addDays(now, BILLING_CYCLE_DAYS) : null;
+  const isUpgrade = (PLAN_ORDER[plan] || 0) > (PLAN_ORDER[currentPlan] || 0);
   const paymentEvent = {
     date: now.toISOString(),
     amount,
-    status: paidPlan ? 'paid' : 'switch',
+    status: paidPlan ? (isUpgrade ? 'paid-upgrade' : 'paid-change') : 'switch',
     reference: `SUB-${Date.now()}`
   };
 
@@ -210,7 +221,22 @@ const PLAN_ORDER = {
   Standard: 1,
   Premium: 2
 };
+const CATEGORY_PLAN_ACCESS = {
+  languages: 'Free',
+  'nigerian-studies': 'Free',
+  programming: 'Standard',
+  business: 'Standard',
+  design: 'Premium'
+};
 const BILLING_CYCLE_DAYS = 30;
+
+function hasPlanAccess(activePlan = 'Free', requiredPlan = 'Free') {
+  return (PLAN_ORDER[activePlan] || 0) >= (PLAN_ORDER[requiredPlan] || 0);
+}
+
+function getRequiredPlanForLesson(lesson) {
+  return CATEGORY_PLAN_ACCESS[lesson.category] || 'Free';
+}
 
 function userKey(email) {
   return email.replace(/\./g, ',');
@@ -344,6 +370,49 @@ function formatDate(value) {
     month: 'short',
     year: 'numeric'
   });
+}
+
+function collectPaymentDetails(plan, amount) {
+  const cardName = prompt(`Enter cardholder name for ${plan} (${formatNaira(amount)}):`);
+  if (!cardName) return null;
+
+  const cardNumberInput = prompt('Enter card number (16 digits):');
+  if (!cardNumberInput) return null;
+  const cardNumber = cardNumberInput.replace(/\s+/g, '');
+  if (!/^\d{16}$/.test(cardNumber)) {
+    showNotification('Invalid card number. Use exactly 16 digits.');
+    return null;
+  }
+
+  const expiry = prompt('Enter expiry date (MM/YY):');
+  if (!expiry) return null;
+  if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)) {
+    showNotification('Invalid expiry format. Use MM/YY.');
+    return null;
+  }
+
+  const cvv = prompt('Enter CVV (3 digits):');
+  if (!cvv) return null;
+  if (!/^\d{3}$/.test(cvv)) {
+    showNotification('Invalid CVV. Use exactly 3 digits.');
+    return null;
+  }
+
+  return {
+    cardName: cardName.trim(),
+    cardLast4: cardNumber.slice(-4),
+    expiry
+  };
+}
+
+async function processFakePayment(plan, amount) {
+  const paymentDetails = collectPaymentDetails(plan, amount);
+  if (!paymentDetails) return null;
+
+  showNotification(`Processing payment of ${formatNaira(amount)}...`, 1500);
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  showNotification(`Payment successful for ${plan} (card ****${paymentDetails.cardLast4})`);
+  return paymentDetails;
 }
 
 function createSubscription(plan = 'Free', startDate = new Date()) {
@@ -720,8 +789,11 @@ function updateDashboard() {
   completedLessonsDisplay.textContent = userStats.completedLessons;
   learningHoursDisplay.textContent = userStats.learningHours + 'h';
   streakDisplay.textContent = userStats.currentStreak + ' days';
-  nextLessonTitle.textContent = sampleLessons[0]?.title || 'No lessons available';
-  nextLessonText.textContent = 'Progress: 60% complete';
+  const nextAvailableLesson = sampleLessons.find(lesson =>
+    hasPlanAccess(userStats.activePlan, getRequiredPlanForLesson(lesson))
+  );
+  nextLessonTitle.textContent = nextAvailableLesson?.title || 'Upgrade plan to unlock more lessons';
+  nextLessonText.textContent = nextAvailableLesson ? 'Progress: 60% complete' : 'No lesson access on current plan';
 
   const monthlyGoal = 10;
   const progressValue = Math.min(100, Math.round((userStats.completedLessons / monthlyGoal) * 100));
@@ -748,10 +820,12 @@ function updateDashboard() {
     : '<p class="empty-state">No recent activity. Start learning today!</p>';
 
   // Show recommended lessons
-  recommendedLessons.innerHTML = sampleLessons
-    .slice(0, 3)
-    .map(lesson => createLessonCard(lesson))
-    .join('');
+  const recommended = sampleLessons
+    .filter(lesson => hasPlanAccess(userStats.activePlan, getRequiredPlanForLesson(lesson)))
+    .slice(0, 3);
+  recommendedLessons.innerHTML = recommended.length > 0
+    ? recommended.map(lesson => createLessonCard(lesson)).join('')
+    : '<p class="empty-state">Upgrade your plan to unlock recommended lessons.</p>';
 
   // Show favorite lessons
   if (favoriteLessonsList) {
@@ -764,17 +838,19 @@ function updateDashboard() {
 }
 
 function createLessonCard(lesson) {
+  const requiredPlan = getRequiredPlanForLesson(lesson);
+  const unlocked = hasPlanAccess(userStats.activePlan, requiredPlan);
   const favoriteClass = isLessonFavorite(lesson.id) ? 'favorite-active' : '';
   const favoriteText = isLessonFavorite(lesson.id) ? '♥' : '♡';
   return `
-    <div class="lesson-card-mini" onclick="openLesson(${lesson.id})">
+    <div class="lesson-card-mini ${unlocked ? '' : 'lesson-locked'}" onclick="handleLessonSelection(${lesson.id})">
       <div class="lesson-card-image">${lesson.image}</div>
-      <button type="button" class="favorite-icon ${favoriteClass}" onclick="toggleFavorite(event, ${lesson.id})">
+      <button type="button" class="favorite-icon ${favoriteClass}" onclick="toggleFavorite(event, ${lesson.id})" ${unlocked ? '' : 'disabled'}>
         ${favoriteText}
       </button>
       <h3>${lesson.title}</h3>
-      <p class="lesson-meta">${lesson.difficulty} • ${lesson.duration}</p>
-      <button class="primary-button small">Learn More</button>
+      <p class="lesson-meta">${lesson.difficulty} • ${lesson.duration}${unlocked ? '' : ` • 🔒 ${requiredPlan}+`}</p>
+      <button class="primary-button small">${unlocked ? 'Learn More' : `Upgrade to ${requiredPlan}`}</button>
     </div>
   `;
 }
@@ -800,17 +876,20 @@ function renderLessons(filter = {}) {
     .map(lesson => {
       const favoriteClass = isLessonFavorite(lesson.id) ? 'favorite-active' : '';
       const favoriteText = isLessonFavorite(lesson.id) ? '♥' : '♡';
+      const requiredPlan = getRequiredPlanForLesson(lesson);
+      const unlocked = hasPlanAccess(userStats.activePlan, requiredPlan);
       return `
-        <div class="lesson-card-full" onclick="openLesson(${lesson.id})">
+        <div class="lesson-card-full ${unlocked ? '' : 'lesson-locked'}" onclick="handleLessonSelection(${lesson.id})">
           <div class="card-top">
             <div class="card-image">${lesson.image}</div>
-            <button type="button" class="favorite-icon ${favoriteClass}" onclick="toggleFavorite(event, ${lesson.id})">
+            <button type="button" class="favorite-icon ${favoriteClass}" onclick="toggleFavorite(event, ${lesson.id})" ${unlocked ? '' : 'disabled'}>
               ${favoriteText}
             </button>
           </div>
           <div class="card-content">
             <h3>${lesson.title}</h3>
             <p>${lesson.description}</p>
+            ${unlocked ? '' : `<p class="lesson-meta">🔒 Requires ${requiredPlan} plan or higher</p>`}
             <div class="card-footer">
               <span>👨‍🏫 ${lesson.instructor}</span>
               <span>${lesson.difficulty}</span>
@@ -821,6 +900,20 @@ function renderLessons(filter = {}) {
       `;
     })
     .join('');
+}
+
+function handleLessonSelection(lessonId) {
+  const lesson = sampleLessons.find(l => l.id === lessonId);
+  if (!lesson) return;
+
+  const requiredPlan = getRequiredPlanForLesson(lesson);
+  const activePlan = userStats.activePlan || 'Free';
+  if (!hasPlanAccess(activePlan, requiredPlan)) {
+    showNotification(`${lesson.title} is locked. Upgrade to ${requiredPlan} plan to access this subject.`);
+    return;
+  }
+
+  openLesson(lessonId);
 }
 
 function openLesson(lessonId) {
